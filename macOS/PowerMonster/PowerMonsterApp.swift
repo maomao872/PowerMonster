@@ -20,7 +20,7 @@ struct PowerMonsterApp: App {
                     controller.stop()
                 }
         }
-        .defaultSize(width: 720, height: 560)
+        .defaultSize(width: 720, height: 860)
         .windowResizability(.contentSize)
         .commands {
             CommandMenu("Stress Test") {

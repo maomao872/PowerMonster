@@ -37,18 +37,8 @@ enum StressMode: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .combined: "CPU + GPU"
-        case .cpuOnly:
-            #if os(macOS)
-            "CPU Only"
-            #else
-            "CPU"
-            #endif
-        case .gpuOnly:
-            #if os(macOS)
-            "GPU Only"
-            #else
-            "GPU"
-            #endif
+        case .cpuOnly: "CPU"
+        case .gpuOnly: "GPU"
         }
     }
 
@@ -57,8 +47,6 @@ enum StressMode: String, CaseIterable, Identifiable {
 }
 
 enum StressDurationUnit: String, CaseIterable, Identifiable {
-    static let userSelectableCases: [Self] = [.minutes, .hours]
-
     case seconds
     case minutes
     case hours

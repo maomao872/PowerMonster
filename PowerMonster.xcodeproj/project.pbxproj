@@ -95,7 +95,6 @@
 			"isa" = "PBXGroup";
 			"children" = (
 				"AA0000000000000000000010",
-				"AA0000000000000000000011",
 				"AA0000000000000000000012",
 				"AA0000000000000000000019",
 			);
@@ -203,6 +202,7 @@
 				"AA0000000000000000000003",
 				"AA1000000000000000000004",
 				"BB0000000000000000000001",
+				"CC0000000000000000000001",
 			);
 		};
 		"AA0000000000000000000015" = {
@@ -405,6 +405,15 @@
 			"path" = "StressConfiguration.swift";
 			"sourceTree" = "<group>";
 		};
+		"CC0000000000000000000001" = {
+			"isa" = "PBXGroup";
+			"children" = (
+				"AA0000000000000000000011",
+			);
+			"name" = "UI";
+			"path" = "Shared/UI";
+			"sourceTree" = "<group>";
+		};
 		"BB0000000000000000000001" = {
 			"isa" = "PBXGroup";
 			"children" = (
@@ -429,18 +438,11 @@
 			"isa" = "PBXGroup";
 			"children" = (
 				"AA1000000000000000000010",
-				"AA1000000000000000000011",
 				"AA1000000000000000000012",
 				"AA1000000000000000000019",
 			);
 			"sourceTree" = "<group>";
 			"name" = "iOS";
-		};
-		"AA1000000000000000000011" = {
-			"path" = "ContentView.swift";
-			"isa" = "PBXFileReference";
-			"lastKnownFileType" = "sourcecode.swift";
-			"sourceTree" = "<group>";
 		};
 		"AA100000000000000000000E" = {
 			"isa" = "XCBuildConfiguration";
@@ -590,7 +592,7 @@
 		};
 		"AA1000000000000000000021" = {
 			"isa" = "PBXBuildFile";
-			"fileRef" = "AA1000000000000000000011";
+			"fileRef" = "AA0000000000000000000011";
 		};
 		"AA1000000000000000000006" = {
 			"buildConfigurationList" = "AA100000000000000000000D";

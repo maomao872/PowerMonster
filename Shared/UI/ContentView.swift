@@ -13,7 +13,7 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            Color(uiColor: .systemGroupedBackground)
+            Surface.background
                 .ignoresSafeArea()
 
             ScrollView {
@@ -32,11 +32,14 @@ struct ContentView: View {
                 .padding(.bottom, 20)
                 .frame(maxWidth: .infinity)
             }
+            #if os(iOS)
             .scrollDismissesKeyboard(.interactively)
+            #endif
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             actionBar
         }
+        #if os(iOS)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
@@ -45,6 +48,10 @@ struct ContentView: View {
                 }
             }
         }
+        #endif
+        #if os(macOS)
+        .frame(minWidth: 520, minHeight: 560)
+        #endif
         .tint(.orange)
     }
 
@@ -86,7 +93,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("PowerMonster")
                     .font(.title2.weight(.black))
-                Text("IOS STRESS LAB")
+                Text("CPU + GPU STRESS LAB")
                     .font(.caption2.weight(.bold))
                     .tracking(1.2)
                     .foregroundStyle(.secondary)
@@ -126,7 +133,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Expect rapid heating")
                     .font(.subheadline.weight(.bold))
-                Text("Remove the case, connect power if needed, and keep the device ventilated. Performance will throttle as temperatures rise.")
+                Text(heatWarning)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -156,6 +163,7 @@ struct ContentView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    .labelsHidden()
                 }
 
                 VStack(alignment: .leading, spacing: 9) {
@@ -170,6 +178,7 @@ struct ContentView: View {
                                 )
                             }
                             .buttonStyle(PresetButtonStyle(isSelected: isSelected(preset)))
+                            .accessibilityAddTraits(isSelected(preset) ? [.isSelected] : [])
                         }
                     }
                 }
@@ -179,13 +188,15 @@ struct ContentView: View {
                         .sectionLabel()
                     HStack(spacing: 10) {
                         TextField("Amount", text: $controller.durationText)
+                            #if os(iOS)
                             .keyboardType(.decimalPad)
+                            #endif
                             .textFieldStyle(.plain)
                             .font(.body.monospacedDigit())
                             .padding(.horizontal, 12)
                             .frame(height: 44)
                             .background(
-                                Color(uiColor: .tertiarySystemFill),
+                                Surface.control,
                                 in: RoundedRectangle(cornerRadius: 11)
                             )
                             .focused($durationFieldFocused)
@@ -197,11 +208,12 @@ struct ContentView: View {
                             }
                         }
                         .pickerStyle(.menu)
+                        .labelsHidden()
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 8)
                         .frame(minWidth: 112, minHeight: 44)
                         .background(
-                            Color(uiColor: .tertiarySystemFill),
+                            Surface.control,
                             in: RoundedRectangle(cornerRadius: 11)
                         )
                     }
@@ -300,13 +312,13 @@ struct ContentView: View {
             MessageRow(text: error, symbol: "exclamationmark.octagon.fill", color: .red)
         } else if controller.thermalState == .serious {
             MessageRow(
-                text: "Serious thermal pressure: iOS is likely throttling CPU and GPU clocks.",
+                text: "Serious thermal pressure: the system is likely throttling CPU and GPU clocks.",
                 symbol: "thermometer.high",
                 color: .orange
             )
         } else if controller.lowPowerModeEnabled {
             MessageRow(
-                text: "Low Power Mode can reduce the load iOS allows this app to achieve.",
+                text: "Low Power Mode can reduce the load this app can achieve.",
                 symbol: "leaf.fill",
                 color: .yellow
             )
@@ -314,7 +326,7 @@ struct ContentView: View {
     }
 
     private var footnote: some View {
-        Text("PowerMonster uses public APIs only. iOS controls clocks, power limits, scheduling, and thermal throttling; combined mode is therefore a best-effort maximum load.")
+        Text("PowerMonster uses public APIs only. The operating system controls clocks, power limits, scheduling, and thermal throttling; combined mode is therefore a best-effort maximum load.")
             .font(.caption2)
             .foregroundStyle(.tertiary)
             .multilineTextAlignment(.center)
@@ -391,9 +403,33 @@ struct ContentView: View {
     }
 
     private func isSelected(_ preset: DurationPreset) -> Bool {
-        guard let amount = Double(controller.durationText) else { return false }
-        return controller.durationUnit == preset.unit && abs(amount - preset.amount) < 0.000_001
+        let amount = Double(controller.durationText)
+            ?? (try? Double(controller.durationText, format: .number))
+        guard let amount else { return false }
+        return abs(amount * controller.durationUnit.secondsMultiplier
+            - preset.amount * preset.unit.secondsMultiplier) < 0.000_001
     }
+
+    private var heatWarning: String {
+        #if os(macOS)
+        "Save important work and keep the Mac ventilated. Expect heat, fan noise, and reduced responsiveness. Performance will throttle as temperatures rise."
+        #else
+        "Remove the case, connect power if needed, and keep the device ventilated. Performance will throttle as temperatures rise."
+        #endif
+    }
+}
+
+/// Native semantic colors keep the shared layout readable in either appearance.
+private enum Surface {
+    #if os(macOS)
+    static let background = Color(nsColor: .windowBackgroundColor)
+    static let card = Color(nsColor: .controlBackgroundColor)
+    static let control = Color(nsColor: .quaternaryLabelColor).opacity(0.35)
+    #else
+    static let background = Color(uiColor: .systemGroupedBackground)
+    static let card = Color(uiColor: .secondarySystemGroupedBackground)
+    static let control = Color(uiColor: .tertiarySystemFill)
+    #endif
 }
 
 private struct DurationPreset: Identifiable {
@@ -410,7 +446,7 @@ private struct Card<Content: View>: View {
         content
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .secondarySystemGroupedBackground))
+            .background(Surface.card)
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -448,7 +484,7 @@ private struct MetricCard: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .background(Surface.card)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -489,7 +525,7 @@ private struct PresetButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity)
             .frame(height: 36)
             .background(
-                isSelected ? Color.orange : Color(uiColor: .tertiarySystemFill),
+                isSelected ? Color.orange : Surface.control,
                 in: RoundedRectangle(cornerRadius: 10)
             )
             .opacity(configuration.isPressed ? 0.68 : 1)

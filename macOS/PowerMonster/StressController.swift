@@ -22,6 +22,8 @@ final class StressController: ObservableObject {
     @Published private(set) var thermalState = ProcessInfo.processInfo.thermalState
     @Published private(set) var cpuChunks: UInt64 = 0
     @Published private(set) var gpuCommandBuffers: UInt64 = 0
+    @Published private(set) var cpuChunksPerSecond: Double = 0
+    @Published private(set) var gpuBuffersPerSecond: Double = 0
     @Published private(set) var statusMessage = "Ready"
     @Published private(set) var errorMessage: String?
 
@@ -43,6 +45,7 @@ final class StressController: ObservableObject {
     private var startedUptimeNanoseconds: UInt64?
     private var activeDurationSeconds: TimeInterval?
     private var activityToken: ProcessActivityToken?
+    private var lastMetricSample: (time: UInt64, cpu: UInt64, gpu: UInt64)?
 
     init() {
         gpuAvailable = gpuEngine.isAvailable
@@ -122,6 +125,12 @@ final class StressController: ObservableObject {
         ProcessInfo.processInfo.isLowPowerModeEnabled
     }
 
+    func usePreset(amount: Double, unit: StressDurationUnit) {
+        guard !isRunning else { return }
+        durationText = amount.formatted(.number.precision(.fractionLength(0...3)))
+        durationUnit = unit
+    }
+
     func start() {
         guard !isRunning else { return }
         errorMessage = nil
@@ -148,6 +157,9 @@ final class StressController: ObservableObject {
         elapsed = 0
         cpuChunks = 0
         gpuCommandBuffers = 0
+        cpuChunksPerSecond = 0
+        gpuBuffersPerSecond = 0
+        lastMetricSample = nil
 
         let loadStartedAt = DispatchTime.now().uptimeNanoseconds
         do {
@@ -370,9 +382,20 @@ final class StressController: ObservableObject {
     }
 
     private func refreshMetrics() {
+        let now = DispatchTime.now().uptimeNanoseconds
+        let latestCPU = mode.usesCPU ? cpuEngine.completedChunks : 0
+        let latestGPU = mode.usesGPU ? gpuEngine.completedCommandBuffers : 0
+        if isRunning, let previous = lastMetricSample, now > previous.time {
+            let interval = Double(now - previous.time) / 1_000_000_000
+            cpuChunksPerSecond = Double(latestCPU >= previous.cpu ? latestCPU - previous.cpu : 0) / interval
+            gpuBuffersPerSecond = Double(latestGPU >= previous.gpu ? latestGPU - previous.gpu : 0) / interval
+        }
+        if isRunning {
+            lastMetricSample = (time: now, cpu: latestCPU, gpu: latestGPU)
+        }
         thermalState = ProcessInfo.processInfo.thermalState
-        cpuChunks = cpuEngine.completedChunks
-        gpuCommandBuffers = gpuEngine.completedCommandBuffers
+        cpuChunks = latestCPU
+        gpuCommandBuffers = latestGPU
     }
 
     private static func formatTime(_ interval: TimeInterval) -> String {

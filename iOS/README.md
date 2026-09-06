@@ -4,10 +4,30 @@ PowerMonster is a native iOS stress utility. It applies a
 sustained, user-started load to the CPU, GPU, or both while keeping the UI and
 Stop control responsive.
 
-The iOS UI, controller, entry point, and assets live in `iOS/PowerMonster/`.
+The iOS controller, entry point, and assets live in `iOS/PowerMonster/`.
+The interface is shared with macOS in
+[Shared/UI/ContentView.swift](../Shared/UI/ContentView.swift), including
+30 sec, 1 min, 5 min, and 15 min quick durations, custom duration in seconds,
+minutes, or hours, four status cards, and the pinned Start/Stop control.
 The engines, kernels, and run configuration are compiled from
 `Shared/StressCore/` in the root Xcode project. See the
 [repository overview](../README.md) for the complete layout.
+
+The old `iOS/PowerMonster/ContentView.swift` was replaced by that shared source.
+The **PowerMonster-iOS** app target and scheme are both retained in the root
+project; no iOS target was deleted. Both apps compile the shared screen directly,
+without an extra UI framework target. The built app remains `PowerMonster.app`.
+
+## Controls and duration
+
+Choose **CPU + GPU**, **CPU**, or **GPU**, then a quick duration or custom value.
+Custom duration supports positive fractional seconds, minutes, or hours, up to
+24 hours. Quick selection updates the custom value, unit, and timer summary.
+Workload and duration controls are disabled while a run is active.
+
+CPU/GPU work-rate cards, separate thermal and power cards, and elapsed/remaining
+time match macOS. Content scrolls while Start/Stop remains visible. The iOS
+decimal keyboard and foreground-only behavior remain platform-specific.
 
 ## Workloads
 
@@ -65,6 +85,9 @@ device (System Trace for CPU and Metal System Trace or Game Performance for GPU)
 For a short simulator engine smoke test, launch the built app with the
 `--self-test` argument. It runs two bounded combined-mode cycles and prints a
 `POWERMONSTER_SELF_TEST_PASS` or `FAIL` marker with both work counters.
+The test is dormant during normal launch and leaves the app open after it
+finishes. When editing shared UI or engines, also run the macOS build checks in
+the [macOS instructions](../macOS/README.md).
 
 ## Safety and lifecycle behavior
 
