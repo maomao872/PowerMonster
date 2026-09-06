@@ -1,12 +1,17 @@
 import Dispatch
 import Foundation
 
-/// Runs sustained floating-point work on a caller-selected number of CPU workers.
+/// Sustains floating-point work on one worker per active processor.
 ///
-/// State exposed by this type is lock-protected. `completedChunks` is reset for
-/// each call to `start(workerCount:)` and remains available after `stop()`.
+/// Each worker executes bounded native chunks so cancellation remains prompt.
+/// All cross-thread state is protected by a lock; stale workers from an older
+/// generation cannot update a newly started run.
 final class CPUStressEngine: @unchecked Sendable {
+    #if os(macOS)
     private static let baseIterationsPerChunk: UInt64 = 524_288
+    #else
+    private static let baseIterationsPerChunk: UInt64 = 393_216
+    #endif
     private static let iterationJitterMask: UInt64 = 0xFFFF
 
     private final class State: @unchecked Sendable {
@@ -17,67 +22,59 @@ final class CPUStressEngine: @unchecked Sendable {
         private var generation: UInt64 = 0
 
         var isRunning: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return running
+            withLock { running }
         }
 
         var workerCount: Int {
-            lock.lock()
-            defer { lock.unlock() }
-            return configuredWorkerCount
+            withLock { configuredWorkerCount }
         }
 
         var completedChunks: UInt64 {
-            lock.lock()
-            defer { lock.unlock() }
-            return chunks
+            withLock { chunks }
         }
 
         func begin(workerCount: Int) -> UInt64 {
-            lock.lock()
-            defer { lock.unlock() }
-
-            generation &+= 1
-            running = true
-            configuredWorkerCount = workerCount
-            chunks = 0
-            return generation
+            withLock {
+                generation &+= 1
+                running = true
+                configuredWorkerCount = workerCount
+                chunks = 0
+                return generation
+            }
         }
 
         func stop() {
-            lock.lock()
-            defer { lock.unlock() }
-
-            generation &+= 1
-            running = false
-            configuredWorkerCount = 0
+            withLock {
+                generation &+= 1
+                running = false
+                configuredWorkerCount = 0
+            }
         }
 
         func isCurrent(_ expectedGeneration: UInt64) -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return running && generation == expectedGeneration
+            withLock { running && generation == expectedGeneration }
         }
 
-        /// Records work only if it belongs to the current run. The return value
-        /// tells the worker whether it should immediately execute another chunk.
         func completeChunk(for expectedGeneration: UInt64) -> Bool {
+            withLock {
+                guard running && generation == expectedGeneration else {
+                    return false
+                }
+                chunks &+= 1
+                return true
+            }
+        }
+
+        private func withLock<T>(_ body: () -> T) -> T {
             lock.lock()
             defer { lock.unlock() }
-
-            guard running && generation == expectedGeneration else {
-                return false
-            }
-
-            chunks &+= 1
-            return true
+            return body()
         }
     }
 
     private let state = State()
     private let workerQueue = DispatchQueue(
-        label: "com.powermonster.cpu-stress",
+        label: "local.edwin.PowerMonster.cpu-stress",
         qos: .userInitiated,
         attributes: .concurrent,
         autoreleaseFrequency: .workItem
@@ -87,9 +84,6 @@ final class CPUStressEngine: @unchecked Sendable {
     var workerCount: Int { state.workerCount }
     var completedChunks: UInt64 { state.completedChunks }
 
-    /// Starts a new run. Calling this while a run is active supersedes the old
-    /// run; its workers exit after their current bounded chunk completes.
-    /// Passing a non-positive count is treated as `stop()`.
     func start(workerCount: Int) {
         guard workerCount > 0 else {
             stop()
@@ -110,8 +104,6 @@ final class CPUStressEngine: @unchecked Sendable {
         }
     }
 
-    /// Requests cancellation. A worker may take up to one bounded C chunk to
-    /// observe the request; no thread is blocked waiting for workers to finish.
     func stop() {
         state.stop()
     }
@@ -128,10 +120,8 @@ final class CPUStressEngine: @unchecked Sendable {
         guard state.isCurrent(generation) else { return }
 
         var seed = makeSeed(workerIndex: index, generation: generation)
-
         repeat {
-            // Varying this runtime argument prevents whole-program optimization
-            // from specializing the C loop to a compile-time iteration count.
+            // The runtime-varying count prevents whole-program specialization.
             let iterations = baseIterationsPerChunk &+ (seed & iterationJitterMask)
             seed = PMCPUStressRunChunk(iterations, seed)
         } while state.completeChunk(for: generation)

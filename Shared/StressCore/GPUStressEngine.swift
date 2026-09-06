@@ -16,34 +16,34 @@ enum GPUStressError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .metalUnavailable:
-            return "Metal is unavailable on this Mac."
+            "Metal is unavailable on this device."
         case .commandQueueCreationFailed:
-            return "Unable to create a Metal command queue."
+            "Unable to create a Metal command queue."
         case .shaderLibraryUnavailable:
-            return "Unable to load the app's default Metal shader library."
+            "Unable to load the app's Metal shader library."
         case .shaderFunctionUnavailable(let name):
-            return "The Metal shader function \"\(name)\" is unavailable."
+            "The Metal shader function \"\(name)\" is unavailable."
         case .pipelineCreationFailed(let detail):
-            return "Unable to create the GPU stress pipeline: \(detail)"
+            "Unable to create the GPU stress pipeline: \(detail)"
         case .resourceAllocationFailed:
-            return "Unable to allocate the buffers required for GPU stress."
+            "Unable to allocate private GPU stress buffers."
         case .alreadyRunning:
-            return "GPU stress is already running."
+            "GPU stress is already running."
         case .commandBufferCreationFailed:
-            return "Unable to create a Metal command buffer."
+            "Unable to create a Metal command buffer."
         case .commandEncoderCreationFailed:
-            return "Unable to create a Metal compute command encoder."
+            "Unable to create a Metal compute encoder."
         case .commandBufferFailed(let detail):
-            return "A GPU stress command buffer failed: \(detail)"
+            "A Metal command buffer failed: \(detail)"
         }
     }
 }
 
-/// Continuously submits bounded, short Metal compute workloads.
+/// Keeps three bounded Metal compute dispatches in flight to sustain GPU load.
 ///
-/// The class is safe to call from multiple threads. `stop()` prevents new work
-/// from being submitted; Metal has no API to cancel work that is already
-/// committed, so at most three short command buffers may finish afterward.
+/// Metal cannot cancel committed work. A generation token prevents stale
+/// completions from affecting a later run, and each dispatch is short enough
+/// for Stop and thermal cutoffs to take effect promptly on mobile hardware.
 final class GPUStressEngine: @unchecked Sendable {
     private final class WeakEngineReference: @unchecked Sendable {
         weak var engine: GPUStressEngine?
@@ -62,15 +62,15 @@ final class GPUStressEngine: @unchecked Sendable {
 
     private static let kernelFunctionName = "powerMonsterStressKernel"
     private static let maximumInFlightCommandBuffers = 3
-
-    // One million independent threads provides ample parallel work without
-    // turning any individual dispatch into an unbounded watchdog risk.
+    #if os(macOS)
     private static let elementCount = 1 << 20
-    // Keep each committed dispatch short so Stop and thermal cutoffs take
-    // effect promptly while the three in-flight buffers sustain full load.
     private static let iterationsPerThread: UInt32 = 128
+    #else
+    private static let elementCount = 1 << 19
+    private static let iterationsPerThread: UInt32 = 160
+    #endif
     private static let preferredThreadsPerThreadgroup = 256
-    private static let permitPollInterval = DispatchTimeInterval.milliseconds(50)
+    private static let permitPollInterval = DispatchTimeInterval.milliseconds(40)
 
     let isAvailable: Bool
     let deviceName: String
@@ -87,22 +87,19 @@ final class GPUStressEngine: @unchecked Sendable {
         withStateLock { _lastError?.localizedDescription }
     }
 
-    private let device: MTLDevice?
     private let commandQueue: MTLCommandQueue?
     private let pipelineState: MTLComputePipelineState?
     private let outputBuffers: [MTLBuffer]
     private let initializationError: GPUStressError?
 
     private let submissionQueue = DispatchQueue(
-        label: "com.powermonster.gpu-stress.submission",
+        label: "local.edwin.PowerMonster.gpu-submission",
         qos: .userInitiated
     )
     private let inFlightSemaphore = DispatchSemaphore(
         value: GPUStressEngine.maximumInFlightCommandBuffers
     )
 
-    // NSCondition guards mutable state and lets stop() or an asynchronous Metal
-    // error invalidate the current generation safely.
     private let stateCondition = NSCondition()
     private var _isRunning = false
     private var _completedCommandBuffers: UInt64 = 0
@@ -110,94 +107,75 @@ final class GPUStressEngine: @unchecked Sendable {
     private var generation: UInt64 = 0
 
     init() {
-        let resolvedDevice = MTLCreateSystemDefaultDevice()
-        var resolvedCommandQueue: MTLCommandQueue?
-        var resolvedPipelineState: MTLComputePipelineState?
-        var resolvedOutputBuffers: [MTLBuffer] = []
+        let device = MTLCreateSystemDefaultDevice()
+        var queue: MTLCommandQueue?
+        var pipeline: MTLComputePipelineState?
+        var buffers: [MTLBuffer] = []
         var setupError: GPUStressError?
 
-        if let resolvedDevice {
-            if let queue = resolvedDevice.makeCommandQueue() {
-                resolvedCommandQueue = queue
-                queue.label = "PowerMonster GPU Stress Queue"
-            } else {
+        if let device {
+            queue = device.makeCommandQueue()
+            queue?.label = "PowerMonster GPU Stress Queue"
+            if queue == nil {
                 setupError = .commandQueueCreationFailed
             }
 
             if setupError == nil {
-                guard let library = resolvedDevice.makeDefaultLibrary() else {
-                    self.device = resolvedDevice
-                    self.commandQueue = resolvedCommandQueue
-                    self.pipelineState = nil
-                    self.outputBuffers = []
-                    self.initializationError = .shaderLibraryUnavailable
-                    self.isAvailable = false
-                    self.deviceName = resolvedDevice.name
-                    self._lastError = nil
+                guard let library = device.makeDefaultLibrary() else {
+                    commandQueue = queue
+                    pipelineState = nil
+                    outputBuffers = []
+                    initializationError = .shaderLibraryUnavailable
+                    isAvailable = false
+                    deviceName = device.name
                     return
                 }
 
-                guard let function = library.makeFunction(
-                    name: GPUStressEngine.kernelFunctionName
-                ) else {
-                    let error = GPUStressError.shaderFunctionUnavailable(
-                        GPUStressEngine.kernelFunctionName
-                    )
-                    self.device = resolvedDevice
-                    self.commandQueue = resolvedCommandQueue
-                    self.pipelineState = nil
-                    self.outputBuffers = []
-                    self.initializationError = error
-                    self.isAvailable = false
-                    self.deviceName = resolvedDevice.name
-                    self._lastError = nil
+                guard let function = library.makeFunction(name: Self.kernelFunctionName) else {
+                    commandQueue = queue
+                    pipelineState = nil
+                    outputBuffers = []
+                    initializationError = .shaderFunctionUnavailable(Self.kernelFunctionName)
+                    isAvailable = false
+                    deviceName = device.name
                     return
                 }
 
                 do {
-                    resolvedPipelineState = try resolvedDevice.makeComputePipelineState(
-                        function: function
-                    )
+                    pipeline = try device.makeComputePipelineState(function: function)
                 } catch {
                     setupError = .pipelineCreationFailed(error.localizedDescription)
                 }
             }
 
-            if setupError == nil, resolvedPipelineState != nil {
-                let bufferLength = GPUStressEngine.elementCount
-                    * MemoryLayout<SIMD4<Float>>.stride
-
-                for index in 0..<GPUStressEngine.maximumInFlightCommandBuffers {
-                    guard let buffer = resolvedDevice.makeBuffer(
-                        length: bufferLength,
+            if setupError == nil, pipeline != nil {
+                let length = Self.elementCount * MemoryLayout<SIMD4<Float>>.stride
+                for index in 0..<Self.maximumInFlightCommandBuffers {
+                    guard let buffer = device.makeBuffer(
+                        length: length,
                         options: .storageModePrivate
                     ) else {
+                        buffers.removeAll()
                         setupError = .resourceAllocationFailed
-                        resolvedOutputBuffers.removeAll()
                         break
                     }
-                    buffer.label = "PowerMonster GPU Stress Output \(index)"
-                    resolvedOutputBuffers.append(buffer)
+                    buffer.label = "PowerMonster GPU Output \(index)"
+                    buffers.append(buffer)
                 }
             }
         } else {
             setupError = .metalUnavailable
         }
 
-        device = resolvedDevice
-        commandQueue = resolvedCommandQueue
-        pipelineState = resolvedPipelineState
-        outputBuffers = resolvedOutputBuffers
+        commandQueue = queue
+        pipelineState = pipeline
+        outputBuffers = buffers
         initializationError = setupError
         isAvailable = setupError == nil
-            && resolvedDevice != nil
-            && resolvedCommandQueue != nil
-            && resolvedPipelineState != nil
-            && resolvedOutputBuffers.count == GPUStressEngine.maximumInFlightCommandBuffers
-        deviceName = resolvedDevice?.name ?? "Metal unavailable"
-        // Availability failures are surfaced by isAvailable and thrown by
-        // start(); lastError is reserved for an attempted or active run.
-        _lastError = nil
+            && queue != nil
+            && pipeline != nil
+            && buffers.count == Self.maximumInFlightCommandBuffers
+        deviceName = device?.name ?? "Metal unavailable"
     }
 
     deinit {
@@ -206,10 +184,9 @@ final class GPUStressEngine: @unchecked Sendable {
 
     func start() throws {
         guard isAvailable,
-              device != nil,
               commandQueue != nil,
               pipelineState != nil,
-              outputBuffers.count == GPUStressEngine.maximumInFlightCommandBuffers else {
+              outputBuffers.count == Self.maximumInFlightCommandBuffers else {
             let error = initializationError ?? .metalUnavailable
             setLastError(error)
             throw error
@@ -221,7 +198,6 @@ final class GPUStressEngine: @unchecked Sendable {
             stateCondition.unlock()
             throw GPUStressError.alreadyRunning
         }
-
         generation &+= 1
         runGeneration = generation
         _isRunning = true
@@ -229,12 +205,9 @@ final class GPUStressEngine: @unchecked Sendable {
         _lastError = nil
         stateCondition.unlock()
 
-        let engineReference = WeakEngineReference(self)
+        let reference = WeakEngineReference(self)
         submissionQueue.async {
-            Self.runContinuous(
-                engineReference: engineReference,
-                generation: runGeneration
-            )
+            Self.runContinuous(reference: reference, generation: runGeneration)
         }
     }
 
@@ -244,55 +217,44 @@ final class GPUStressEngine: @unchecked Sendable {
             stateCondition.unlock()
             return
         }
-
         _isRunning = false
-        // Invalidate completion handlers and submission work belonging to the
-        // stopped run. A later start receives a distinct generation as well.
         generation &+= 1
         stateCondition.broadcast()
         stateCondition.unlock()
     }
 
     private static func runContinuous(
-        engineReference: WeakEngineReference,
-        generation runGeneration: UInt64
+        reference: WeakEngineReference,
+        generation: UInt64
     ) {
         var sequence: UInt64 = 0
-
-        while submitNextCommandBuffer(
-            engineReference: engineReference,
-            sequence: sequence,
-            generation: runGeneration
-        ) {
+        while autoreleasepool(invoking: {
+            submitNext(
+                reference: reference,
+                sequence: sequence,
+                generation: generation
+            )
+        }) {
             sequence &+= 1
         }
     }
 
-    /// Holds the engine strongly for one bounded submission only. The outer
-    /// loop retains just a weak reference, so releasing a running engine can
-    /// reach deinit and request cancellation.
-    private static func submitNextCommandBuffer(
-        engineReference: WeakEngineReference,
+    private static func submitNext(
+        reference: WeakEngineReference,
         sequence: UInt64,
-        generation runGeneration: UInt64
+        generation: UInt64
     ) -> Bool {
-        guard let engine = engineReference.engine,
-              engine.isCurrentRun(runGeneration),
-              engine.acquireInFlightPermit(generation: runGeneration) else {
+        guard let engine = reference.engine,
+              engine.isCurrentRun(generation),
+              engine.acquirePermit(generation: generation) else {
             return false
         }
-
-        return engine.submitCommandBuffer(
-            sequence: sequence,
-            generation: runGeneration
-        )
+        return engine.submitCommandBuffer(sequence: sequence, generation: generation)
     }
 
-    private func acquireInFlightPermit(generation runGeneration: UInt64) -> Bool {
+    private func acquirePermit(generation runGeneration: UInt64) -> Bool {
         while isCurrentRun(runGeneration) {
-            if inFlightSemaphore.wait(
-                timeout: .now() + GPUStressEngine.permitPollInterval
-            ) == .success {
+            if inFlightSemaphore.wait(timeout: .now() + Self.permitPollInterval) == .success {
                 guard isCurrentRun(runGeneration) else {
                     inFlightSemaphore.signal()
                     return false
@@ -303,47 +265,42 @@ final class GPUStressEngine: @unchecked Sendable {
         return false
     }
 
-    /// Submits one command buffer. The caller must own one in-flight permit.
+    /// The caller owns one in-flight semaphore permit.
     private func submitCommandBuffer(
         sequence: UInt64,
-        generation runGeneration: UInt64,
-        completion: (@Sendable () -> Void)? = nil
+        generation runGeneration: UInt64
     ) -> Bool {
         guard isCurrentRun(runGeneration) else {
             inFlightSemaphore.signal()
             return false
         }
 
-        guard let commandQueue,
-              let pipelineState,
-              !outputBuffers.isEmpty else {
+        guard let commandQueue, let pipelineState else {
             inFlightSemaphore.signal()
             recordFailure(.metalUnavailable, generation: runGeneration)
             return false
         }
-
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
             inFlightSemaphore.signal()
             recordFailure(.commandBufferCreationFailed, generation: runGeneration)
             return false
         }
-
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
             inFlightSemaphore.signal()
             recordFailure(.commandEncoderCreationFailed, generation: runGeneration)
             return false
         }
 
-        let outputBuffer = outputBuffers[Int(sequence % UInt64(outputBuffers.count))]
+        let output = outputBuffers[Int(sequence % UInt64(outputBuffers.count))]
         var parameters = KernelParameters(
-            iterations: GPUStressEngine.iterationsPerThread,
+            iterations: Self.iterationsPerThread,
             seed: UInt32(truncatingIfNeeded: sequence) &* 747_796_405 &+ 2_891_336_453,
-            elementCount: UInt32(GPUStressEngine.elementCount)
+            elementCount: UInt32(Self.elementCount)
         )
 
         encoder.label = "PowerMonster ALU Stress"
         encoder.setComputePipelineState(pipelineState)
-        encoder.setBuffer(outputBuffer, offset: 0, index: 0)
+        encoder.setBuffer(output, offset: 0, index: 0)
         encoder.setBytes(
             &parameters,
             length: MemoryLayout<KernelParameters>.stride,
@@ -352,52 +309,44 @@ final class GPUStressEngine: @unchecked Sendable {
 
         let executionWidth = pipelineState.threadExecutionWidth
         let preferredWidth = min(
-            GPUStressEngine.preferredThreadsPerThreadgroup,
+            Self.preferredThreadsPerThreadgroup,
             pipelineState.maxTotalThreadsPerThreadgroup
         )
         let threadgroupWidth = max(
             executionWidth,
             (preferredWidth / executionWidth) * executionWidth
         )
-        let threadgroups = MTLSize(
-            width: (GPUStressEngine.elementCount + threadgroupWidth - 1) / threadgroupWidth,
+        let threadgroupCount = MTLSize(
+            width: (Self.elementCount + threadgroupWidth - 1) / threadgroupWidth,
             height: 1,
             depth: 1
         )
-        let threadsPerThreadgroup = MTLSize(
-            width: threadgroupWidth,
-            height: 1,
-            depth: 1
-        )
+        let threadsPerThreadgroup = MTLSize(width: threadgroupWidth, height: 1, depth: 1)
 
         encoder.dispatchThreadgroups(
-            threadgroups,
+            threadgroupCount,
             threadsPerThreadgroup: threadsPerThreadgroup
         )
         encoder.endEncoding()
 
         commandBuffer.label = "PowerMonster GPU Stress \(sequence)"
-        let inFlightSemaphore = self.inFlightSemaphore
+        let semaphore = inFlightSemaphore
         commandBuffer.addCompletedHandler { [weak self] completedBuffer in
-            defer {
-                completion?()
-                inFlightSemaphore.signal()
-            }
-
-            self?.handleCompletion(
-                completedBuffer,
-                generation: runGeneration
-            )
+            defer { semaphore.signal() }
+            self?.handleCompletion(completedBuffer, generation: runGeneration)
         }
 
-        // Check cancellation once more immediately before committing. Work
-        // committed concurrently with stop() is deliberately short and bounded.
-        guard isCurrentRun(runGeneration) else {
+        // Serialize the final check and commit with stop(). This closes the
+        // lifecycle race where a command buffer could otherwise be committed
+        // just after the app resigns active.
+        stateCondition.lock()
+        guard _isRunning && generation == runGeneration else {
+            stateCondition.unlock()
             inFlightSemaphore.signal()
             return false
         }
-
         commandBuffer.commit()
+        stateCondition.unlock()
         return true
     }
 
@@ -407,14 +356,14 @@ final class GPUStressEngine: @unchecked Sendable {
     ) {
         if commandBuffer.status == .error {
             let detail = commandBuffer.error?.localizedDescription
-                ?? "Metal reported an unknown command-buffer error."
+                ?? "Metal reported an unknown error."
             recordFailure(.commandBufferFailed(detail), generation: runGeneration)
             return
         }
 
         stateCondition.lock()
         if generation == runGeneration {
-            _completedCommandBuffers += 1
+            _completedCommandBuffers &+= 1
         }
         stateCondition.unlock()
     }
@@ -440,9 +389,7 @@ final class GPUStressEngine: @unchecked Sendable {
     }
 
     private func isCurrentRun(_ runGeneration: UInt64) -> Bool {
-        withStateLock {
-            _isRunning && generation == runGeneration
-        }
+        withStateLock { _isRunning && generation == runGeneration }
     }
 
     private func withStateLock<T>(_ body: () -> T) -> T {
